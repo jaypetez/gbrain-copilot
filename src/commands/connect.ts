@@ -149,8 +149,8 @@ export const LEARN_INSTRUCTION =
   'full-control writes. Always search the brain before answering or writing.';
 
 const SECRET_NOTE =
-  'Note: that bearer token is a long-lived, full-access secret — keep it private and ' +
-  'prefer a scoped/short-lived token if your host supports one.';
+  'Note: that bearer token is a long-lived secret that carries whatever its grant allows (whoami shows its scopes) — ' +
+  'keep it private and prefer a scoped/short-lived token if your host supports one.';
 
 // OAUTH_SECRET_NOTE moved to src/core/mcp-registration.ts (imported +
 // re-exported above; text unchanged).
@@ -176,7 +176,8 @@ Prints a copy-paste setup block for your agent, or wires it up directly with
 https:// URL.
 
 Auth:
-  Bearer token (default)         simple, long-lived, full-access — best local/personal
+  Bearer token (default)         simple, long-lived; carries its grant's scopes — best local/personal
+                                 (a member key from setup's member-keys/ folder works here)
   --oauth                        OAuth 2.1 client credentials (perplexity/generic):
                                  least-privilege scopes + short-lived tokens — best for
                                  anything exposed to a third-party cloud
@@ -623,8 +624,9 @@ const defaultDeps: ConnectDeps = {
   readTextFile: (path) => {
     try {
       return readFileSync(path, 'utf-8');
-    } catch {
-      return null;
+    } catch (error) { // silent-read-ok: only an absent config can be created.
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return null;
+      throw error;
     }
   },
   writeTextFile: (path, content) => {
@@ -917,8 +919,14 @@ export async function runConnect(args: string[], deps: ConnectDeps = defaultDeps
 
     await installConsent(args, f, url, `${spec.label} (${configPath})`, deps);
 
+    let existing: string | null;
+    try {
+      existing = readTextFile(configPath);
+    } catch (error) {
+      fail(`Could not read ${configPath}: ${redactToken(error instanceof Error ? error.message : String(error), realToken)}`);
+    }
     const merged = mergeCopilotMcpConfig(
-      readTextFile(configPath),
+      existing,
       f.name,
       buildCopilotServerEntry({ url, token: realToken }),
       f.force,

@@ -2,6 +2,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { currentExitCode } from '../core/cli-force-exit.ts';
 import { consentGate, engineConsentEnv } from '../core/consent-cli.ts';
 import { serr, slog } from '../core/console-prefix.ts';
+import { DEFAULT_BRANCH, GITHUB_URL } from '../core/repo-coordinates.ts';
 import {
   planEmbeddingMigration,
   applyEmbeddingMigration,
@@ -54,7 +55,7 @@ export const GLOBAL_MIGRATION_LOCK_ID = 'gbrain-embedding-migration';
 
 export const EMBEDDING_MIGRATION_RECOVERY = {
   status_command: 'gbrain migrate embeddings --status --json',
-  docs: 'https://github.com/garrytan/gbrain/blob/master/docs/guides/embedding-migration.md#recovery',
+  docs: `${GITHUB_URL}/blob/${DEFAULT_BRANCH}/docs/guides/embedding-migration.md#recovery`,
   partial_state: 'Previously committed progress and authorization debits may remain.',
   action: 'Inspect the selected brain using the same --brain selection before retrying. Do not blindly retry or reset the migration marker.',
   authorization: 'Increasing --max-cost-usd renews authorization for a larger total cap; it does not reset prior debits.',
@@ -348,8 +349,16 @@ export async function probeTargetReranker(
 export async function persistEmbeddingFileConfig(
   toModel: string,
   toDims: number,
+  engine?: BrainEngine,
 ): Promise<void> {
-  const { loadConfig, loadConfigFileOnly, saveConfig } = await import('../core/config.ts');
+  const { loadConfig, loadConfigFileOnly, loadConfigWithEngine, saveConfig } = await import('../core/config.ts');
+  // #7666: the gateway this process embeds with after apply must keep the
+  // DB-plane overlay (provider_base_urls.*, DB-plane credentials) the probe
+  // ran against; file/env still win per key, and nothing DB-sourced is saved.
+  const effective = async () => {
+    const fileEnv = loadConfig();
+    return engine && fileEnv ? await loadConfigWithEngine(engine, fileEnv) : fileEnv;
+  };
   const { configureGateway } = await import('../core/ai/gateway.ts');
   const { buildGatewayConfig } = await import('../core/ai/build-gateway-config.ts');
   // Round-2 #2: read the FILE plane, not env-merged loadConfig(). Persisting
@@ -368,7 +377,7 @@ export async function persistEmbeddingFileConfig(
     const envPinsTarget = envFullyPinsTarget(toModel, toDims);
     if (envPinsTarget) {
       serr('  [migrate] no ~/.gbrain/config.json — env-canonical mode: GBRAIN_EMBEDDING_* pins the target; keep it set for every gbrain process.');
-      const merged = loadConfig();
+      const merged = await effective();
       if (merged) configureGateway(buildGatewayConfig(merged));
       return;
     }
@@ -393,7 +402,7 @@ export async function persistEmbeddingFileConfig(
   // Reconfigure the in-process gateway from the MERGED view (env still wins
   // at runtime; when env is set it matches the target — the ≠ case was
   // refused before apply).
-  const merged = loadConfig();
+  const merged = await effective();
   configureGateway(buildGatewayConfig(merged ?? fileCfg));
 }
 
@@ -666,7 +675,7 @@ export async function executeMigrationFlow(
     }
 
     const lockedCensus = await engine.executeRaw<{ id: string; incarnation: string; archived: boolean }>('SELECT id,incarnation::text,archived FROM sources ORDER BY id');
-    if (JSON.stringify(lockedCensus.map(s => s.id)) !== JSON.stringify(sourceIds)) {
+    if (JSON.stringify(lockedCensus.map(s => s.id).sort()) !== JSON.stringify(sourceIds)) {
       return { status: 'apply_failed', reason: 'Source census changed while acquiring locks; no embedding work performed. Retry the scoped preview.' };
     }
     expectedSources = JSON.stringify(lockedCensus);
@@ -707,7 +716,7 @@ export async function executeMigrationFlow(
 
     const applied = await applyEmbeddingMigration(engine, plan, {
       ignoreEnvOverride: opts.ignoreEnvOverride,
-      persistConfig: (m, d) => persistEmbeddingFileConfig(m, d),
+      persistConfig: (m, d, tx) => persistEmbeddingFileConfig(m, d, tx),
       assertOwned,
     });
     if (applied.status === 'refused') return { status: 'refused_env', warning: applied.warning };

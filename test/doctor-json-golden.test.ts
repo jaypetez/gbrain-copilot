@@ -97,6 +97,17 @@ describe('gbrain doctor --json goldens (PGLite + early stops)', () => {
     expectGolden('doctor/json-pglite-degraded', c.degraded, DOCTOR_JSON);
   }, 240_000);
 
+  test('timing-dependent read and DB-check heartbeats normalize like a fast run', () => {
+    const start = '[gbrain] reading doctor checks; large brains can take minutes. Progress prints here every 10 s; the result prints on stdout when it is ready.';
+    const run = (stderr: readonly string[]): GbrainRun => ({ args: ['doctor', '--json'], exitCode: 0, stdout: '{}', stderr: stderr.join('\n') + '\n', json: {}, roots: {} });
+    const stable = [start, '[doctor.db_checks] start', '[doctor.db_checks] done'] as const;
+    const fast = DOCTOR_JSON.apply(run(stable));
+    const slow = DOCTOR_JSON.apply(run([stable[0], stable[1], '[doctor.db_checks] reranker_health',
+      '[gbrain] still reading doctor checks (10 s so far); no result yet.', stable[2]]));
+    expect(slow).toEqual(fast);
+    expect((fast as { stderr: string[] }).stderr).toEqual([...stable]);
+  });
+
   test('no config, unreachable Postgres, unreachable Postgres --fast', async () => {
     const c = await expectNormalizerStable(captureEarlyStops, ALL);
     expectGolden('doctor/json-no-config', c.noConfig, DOCTOR_JSON);
